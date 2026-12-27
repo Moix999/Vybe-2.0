@@ -1,0 +1,60 @@
+name: Build VYBE
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack project
+        run: |
+          test -f VYBE.zip || { echo "::error::Upload VYBE.zip to the top level of the repository"; exit 1; }
+          rm -rf "$RUNNER_TEMP/src" && mkdir "$RUNNER_TEMP/src"
+          unzip -q VYBE.zip -d "$RUNNER_TEMP/src"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build
+        run: |
+          cd "$RUNNER_TEMP/src/VYBE"
+          xcodegen generate
+          set -o pipefail
+          xcodebuild -project VYBE.xcodeproj -scheme VYBE -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Show errors
+        if: failure()
+        run: |
+          if [ -f "$RUNNER_TEMP/build.log" ]; then
+            grep -E "error:" "$RUNNER_TEMP/build.log" | sort -u | head -30 | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Package IPA
+        run: |
+          SRC="$RUNNER_TEMP/src/VYBE/Generated"
+          APP="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/VYBE.app"
+          test -d "$APP/PlugIns/VYBEShare.appex"
+          # Placeholder signature that records the App Group. The phone signs it again.
+          codesign -f -s - --entitlements "$SRC/VYBEShare.entitlements" "$APP/PlugIns/VYBEShare.appex"
+          codesign -f -s - --entitlements "$SRC/VYBE.entitlements" "$APP"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          (cd out && zip -qry VYBE.ipa Payload)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VYBE-ipa
+          path: out/VYBE.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
